@@ -2654,6 +2654,89 @@ function kmlPlacemark({ id, nombre, color, traza, corners, E, N, zona, rumbo, ma
   return { styles, placemarks: lineStr + planoStr + puntoStr };
 }
 
+// ── Exportación JSON / CSV ────────────────────────────────────
+// CSV para Excel en español: separador «;», coma decimal y BOM. El JSON usa punto decimal.
+function descargarTexto(nombre, texto, tipo) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([texto], { type: tipo }));
+  a.download = nombre; a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function celdaCSV(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v).replace('.', ',') : '';
+  let s = String(v);
+  if (/^[=+\-@]/.test(s)) s = "'" + s;   // que Excel no lo lea como fórmula
+  return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function exportarDatos(formato, base, filas, detalle) {
+  if (!filas.length) return;
+  if (formato === 'json') {
+    descargarTexto(`${base}.json`, JSON.stringify(detalle, null, 2), 'application/json');
+    return;
+  }
+  const cols = Object.keys(filas[0]);
+  const lineas = [cols, ...filas.map(f => cols.map(c => f[c]))].map(l => l.map(celdaCSV).join(';'));
+  descargarTexto(`${base}.csv`, '\ufeff' + lineas.join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+const redondear = (v, d) => (typeof v === 'number' ? Number(v.toFixed(d)) : v);
+
+function exportarPlanos(formato, planos) {
+  const visibles = planos.filter(p => p.visible);
+  const filas = visibles.map(p => {
+    const { lat, lon } = utmToLatLon(p.E, p.N, p.zona);
+    return { nombre: p.nombre, rumbo: p.rumbo, manteo: p.manteo, zona: p.zona, este: p.E, norte: p.N,
+             lat: redondear(lat, 7), lon: redondear(lon, 7), elevacion_m: redondear(p.z0, 1),
+             // Plano simétrico (sin longitudAtras): `longitud` es el total, mitad a cada lado.
+             longitud_adelante_m: p.longitudAtras === undefined ? p.longitud / 2 : p.longitud,
+             longitud_atras_m: p.longitudAtras === undefined ? p.longitud / 2 : p.longitudAtras };
+  });
+  const detalle = filas.map((f, i) => ({ ...f, traza: visibles[i].traza,
+    plano_3d: visibles[i].corners.map(([lat, lon, z]) => ({ lat, lon, z })) }));
+  exportarDatos(formato, 'planos_geologicos', filas, detalle);
+}
+
+function exportarLinea(formato, puntos, resultado, zona) {
+  const pl = resultado?.tipo === 'pliegue' ? resultado.pliegue : null;
+  const aj = resultado?.tipo === 'plano' ? resultado : null;
+  const resumen = {
+    tipo: resultado?.tipo ?? '', rumbo: aj?.rumbo ?? '', manteo: aj?.manteo ?? '', rmse_m: aj?.rmse ?? '',
+    azimut_eje: pl?.azEje ?? '', buzamiento_eje: pl?.buzEje ?? '', rmse_angular: pl?.rmseUsado ?? '',
+    cilindrico: pl ? (pl.cilindrico ? 'sí' : 'no') : '',
+  };
+  const vertices = puntos.map((p, i) => ({ punto: i + 1, zona, este: redondear(p.E, 1), norte: redondear(p.N, 1),
+    lat: redondear(p.lat, 7), lon: redondear(p.lon, 7), elevacion_m: redondear(resultado?.pts3D?.[i]?.Z ?? '', 1) }));
+  const fecha = new Date().toISOString().slice(0,10);
+  exportarDatos(formato, `traza_geologica_${fecha}`, vertices.map(v => ({ ...v, ...resumen })),
+    { zona, resultado: resultado ? resumen : null, puntos: vertices });
+}
+
+function exportarTelemetro(formato, puntos) {
+  const filas = puntos.map(p => ({
+    fecha: new Date(p.id).toISOString(), lat: redondear(p.lat, 7), lon: redondear(p.lon, 7),
+    elevacion_m: redondear(p.elevacion, 1), azimut: redondear(p.az, 1), inclinacion: redondear(p.inc, 1),
+    pendiente_pct: redondear(p.pendientePct ?? '', 0), dist_horizontal_m: redondear(p.distanciaHorizontal, 1),
+    dist_inclinada_m: redondear(p.distanciaInclinada, 1), dist_vertical_m: redondear(p.distanciaVertical, 1),
+  }));
+  exportarDatos(formato, 'telemetro', filas, filas);
+}
+
+function BotonesDatos({ onExportar }) {
+  return (
+    <div style={{display:'flex', gap:6, marginTop:6}}>
+      {['json', 'csv'].map(f => (
+        <button key={f} type="button" onClick={() => onExportar(f)}
+          style={{...LS.btn, flex:1, marginTop:0, background:'#475569'}}>
+          Exportar {f.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 async function exportarKMZ(planos) {
   let allStyles = '', allPlacemarks = '';
   for (const p of planos.filter(x => x.visible)) {
@@ -2893,7 +2976,7 @@ function TabPuntuales({ map, mapReady, externalInput, demInfo, setDemInfo, setPl
 
       setPlanos(prev => [...prev, {
         id, nombre, E: E0, N: N0, zona, rumbo: ru, manteo: ma,
-        longitud: largo, longitudAtras, color, z0, traza, corners, visible: true
+        longitud: largo, longitudAtras: largoAtras, color, z0, traza, corners, visible: true
       }]);
 
     } catch (e) {
@@ -3014,6 +3097,7 @@ function TabPuntuales({ map, mapReady, externalInput, demInfo, setDemInfo, setPl
           <button type="button" onClick={() => exportarKMZ(planos)} style={{...LS.btn, marginTop:8, background:'#16a34a'}}>
             Exportar KMZ
           </button>
+          <BotonesDatos onExportar={f => exportarPlanos(f, planos)} />
         </div>
       )}
 
@@ -3764,11 +3848,14 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
       )}
 
       {resultado && puntos.length >= 2 && (
+        <>
         <button type="button"
           onClick={() => exportarKMZLinea(puntos, resultado, zona)}
           style={{...LS.btn, marginTop:8, background:'#16a34a'}}>
           Exportar KMZ
         </button>
+        <BotonesDatos onExportar={f => exportarLinea(f, puntos, resultado, zona)} />
+        </>
       )}
     </div>
   );
@@ -4067,6 +4154,7 @@ function TabTelemetro({ map, demInfo, puntos, setPuntos, layersRef }) {
             style={{...LS.btn, marginTop:8, background:'#16a34a'}}>
             Exportar KMZ
           </button>
+          <BotonesDatos onExportar={f => exportarTelemetro(f, puntos)} />
         </div>
       )}
     </div>
