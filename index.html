@@ -4,6 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Trazador de Planos Geológicos</title>
+  <meta name="theme-color" content="#1e293b">
+  <style>
+    #btnInstalar { position: fixed; right: 10px; bottom: 28px; z-index: 5000; padding: 9px 14px; border: 0; border-radius: 20px;
+      background: #2563eb; color: #fff; font: 600 13px system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.35); cursor: pointer; }
+    #btnInstalar[hidden] { display: none; }
+  </style>
   <style>
 /* required styles */
 
@@ -676,6 +682,32 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </head>
 <body>
   <div id="root"></div>
+  <button type="button" id="btnInstalar" hidden>⬇ Instalar app</button>
+  <script>
+  (function () {
+    var WEB = 'https://cvenegas-sernageomin.github.io/trazador-planos-web/';
+    var btn = document.getElementById('btnInstalar');
+    var aviso = null;
+    var instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    var servida = location.protocol === 'https:' || location.protocol === 'http:';
+    // Sin manifest en file://: el navegador no permite instalar un archivo local.
+    if (servida) {
+      var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'manifest.webmanifest'; document.head.appendChild(m);
+      var i = document.createElement('link'); i.rel = 'apple-touch-icon'; i.href = 'icon-192.png'; document.head.appendChild(i);
+      if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+    }
+    btn.hidden = instalada;
+    addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); aviso = e; btn.hidden = false; });
+    addEventListener('appinstalled', function () { aviso = null; btn.hidden = true; });
+    btn.addEventListener('click', function () {
+      if (aviso) { aviso.prompt(); aviso = null; return; }
+      if (!servida) { if (confirm('Este archivo local no se puede instalar. ¿Abrir la versión web para instalarla?')) window.open(WEB, '_blank'); return; }
+      var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      alert(ios ? 'En Safari: toca Compartir y luego «Agregar a inicio».'
+                : 'Abre el menú del navegador y elige «Instalar app» o «Agregar a la pantalla principal». Si no aparece, puede que ya esté instalada.');
+    });
+  })();
+  </script>
   <script>
 /**
  * @license React
