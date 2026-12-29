@@ -3644,7 +3644,65 @@ async function exportarKMZTelemetro(puntos) {
   URL.revokeObjectURL(url);
 }
 
-async function importarKMZ(file, zona, leafMap, markersRef, polylineRef, setPuntos, setError) {
+// Dibuja la traza completa a partir de `puntos` (única fuente de verdad: dibujo, importación y
+// edición solo cambian la lista). Con `edicion` los vértices se arrastran y aparecen tiradores
+// "+" a mitad de tramo para insertar vértices.
+const TRAMO_MIN_PX = 44;  // en tramos más cortos en pantalla el "+" taparía los vértices
+function dibujarLinea(map, puntos, markersRef, polylineRef, edicion) {
+  markersRef.current.forEach(mk => map.removeLayer(mk));
+  markersRef.current = [];
+  if (polylineRef.current) { map.removeLayer(polylineRef.current); polylineRef.current = null; }
+
+  const latlngs = puntos.map(p => [p.lat, p.lon]);
+  if (puntos.length >= 2) {
+    polylineRef.current = L.polyline(latlngs, { color:'#7c3aed', weight:2, dashArray:'6 4' }).addTo(map);
+  }
+  const mover = (ls) => { if (polylineRef.current) polylineRef.current.setLatLngs(ls); };
+  const tiradores = [];
+  const ocultarTiradores = (menos) => tiradores.forEach(t => { if (t !== menos) map.removeLayer(t); });
+
+  const d = puntos.length > 50 ? 18 : 22;
+  puntos.forEach((p, i) => {
+    const sel = edicion && edicion.sel === i;
+    const marker = L.marker([p.lat, p.lon], {
+      draggable: !!edicion, zIndexOffset: sel ? 2000 : 1000,
+      icon: L.divIcon({
+        className: '',
+        html: `<div style="background:${sel ? '#ea580c' : '#7c3aed'};color:#fff;border-radius:50%;width:${d}px;height:${d}px;display:flex;align-items:center;justify-content:center;font-size:${d/2}px;font-weight:700;border:2px solid ${edicion ? '#fde047' : '#fff'}">${i+1}</div>`,
+        iconSize: [d, d], iconAnchor: [d/2, d/2]
+      })
+    }).bindTooltip(`E:${p.E} N:${p.N}`).addTo(map);
+    if (edicion) {
+      marker.on('click', () => edicion.onSeleccionar(i));
+      marker.on('dragstart', () => { marker.closeTooltip(); ocultarTiradores(); });
+      marker.on('drag', () => mover(latlngs.map((ll, k) => k === i ? marker.getLatLng() : ll)));
+      marker.on('dragend', () => edicion.onMover(i, marker.getLatLng()));
+    }
+    markersRef.current.push(marker);
+  });
+
+  if (!edicion) return;
+  for (let i = 0; i < puntos.length - 1; i++) {
+    const a = map.latLngToContainerPoint(latlngs[i]), b = map.latLngToContainerPoint(latlngs[i+1]);
+    if (a.distanceTo(b) < TRAMO_MIN_PX) continue;
+    const t = L.marker(map.containerPointToLatLng(a.add(b).divideBy(2)), {
+      draggable: true,
+      icon: L.divIcon({
+        className: '',
+        html: '<div style="background:rgba(255,255,255,.85);color:#7c3aed;border-radius:50%;width:18px;height:18px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;border:1.5px solid #7c3aed">+</div>',
+        iconSize: [18, 18], iconAnchor: [9, 9]
+      })
+    }).addTo(map);
+    t.on('click', () => edicion.onInsertar(i + 1, t.getLatLng()));
+    t.on('dragstart', () => ocultarTiradores(t));
+    t.on('drag', () => mover([...latlngs.slice(0, i + 1), t.getLatLng(), ...latlngs.slice(i + 1)]));
+    t.on('dragend', () => edicion.onInsertar(i + 1, t.getLatLng()));
+    tiradores.push(t);
+    markersRef.current.push(t);
+  }
+}
+
+async function importarKMZ(file, zona, leafMap, setPuntos, setError) {
   setError('');
   try {
     const ab  = await file.arrayBuffer();
@@ -3672,11 +3730,6 @@ async function importarKMZ(file, zona, leafMap, markersRef, polylineRef, setPunt
     }).filter(p => !isNaN(p.lat) && !isNaN(p.lon));
     if (coordPairs.length < 2) { setError('La LineString tiene menos de 2 puntos válidos.'); return; }
 
-    // Limpiar marcadores anteriores
-    markersRef.current.forEach(mk => leafMap.removeLayer(mk));
-    markersRef.current = [];
-    if (polylineRef.current) { leafMap.removeLayer(polylineRef.current); polylineRef.current = null; }
-
     // Subsamplear si hay más de 200 puntos. El último punto se conserva siempre: es el
     // final geológico de la traza y el filtro por módulo casi nunca cae justo ahí.
     const maxPuntos = 200;
@@ -3684,22 +3737,8 @@ async function importarKMZ(file, zona, leafMap, markersRef, polylineRef, setPunt
     const ultimo = coordPairs.length - 1;
     const filtrados = coordPairs.filter((_, i) => i % step === 0 || i === ultimo);
 
-    const nuevos = filtrados.map((p, i) => {
-      const { E, N } = latLonToUtm(p.lat, p.lon, zona);
-      const marker = L.marker([p.lat, p.lon], {
-        icon: L.divIcon({
-          html: `<div style="background:#7c3aed;color:#fff;border-radius:50%;width:18px;height:18px;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;border:1.5px solid #fff">${i+1}</div>`,
-          iconSize: [18,18], iconAnchor: [9,9]
-        })
-      }).addTo(leafMap);
-      markersRef.current.push(marker);
-      return { lat: p.lat, lon: p.lon, E, N };
-    });
-
-    polylineRef.current = L.polyline(nuevos.map(p => [p.lat, p.lon]), {
-      color:'#7c3aed', weight:2, dashArray:'6 4'
-    }).addTo(leafMap);
-    leafMap.fitBounds(polylineRef.current.getBounds(), { padding: [30,30] });
+    const nuevos = filtrados.map(p => ({ lat: p.lat, lon: p.lon, ...latLonToUtm(p.lat, p.lon, zona) }));
+    leafMap.fitBounds(L.latLngBounds(nuevos.map(p => [p.lat, p.lon])), { padding: [30,30] });
     setPuntos(nuevos);
   } catch (e) {
     setError('Error al importar KMZ: ' + e.message);
@@ -3710,11 +3749,50 @@ async function importarKMZ(file, zona, leafMap, markersRef, polylineRef, setPunt
 // se desmonta al cambiar de pestaña. Con el estado aquí, al volver el panel decía "Activa Dibujar
 // línea" sin botón Limpiar mientras los marcadores seguían pegados en el mapa, imborrables.
 function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRef }) {
-  const [modo,     setModo]     = useState('idle'); // 'idle' | 'dibujo'
+  const [modo,     setModo]     = useState('idle'); // 'idle' | 'dibujo' | 'edicion'
   const [zona,     setZona]     = useState('19S');
   const [resultado,setResultado]= useState(null);
   const [loading,  setLoading]  = useState(false);
   const [error,    setError]    = useState('');
+
+  const [sel,      setSel]      = useState(null);   // índice del vértice seleccionado en edición
+  const [historial,setHistorial]= useState([]);     // listas de puntos previas a cada edición
+  const puntosRef = useRef(puntos);
+  puntosRef.current = puntos;
+
+  // Un resultado calculado con otros vértices ya no vale (y el KMZ toma las cotas por índice).
+  useEffect(() => { setResultado(null); }, [puntos]);
+
+  const editar = (nuevos, nuevaSel) => {
+    setHistorial(h => [...h, puntos]);
+    setPuntos(nuevos);
+    setSel(nuevaSel);
+  };
+  const aPunto = (ll) => ({ lat: ll.lat, lon: ll.lng, ...latLonToUtm(ll.lat, ll.lng, zona) });
+  const cambiarModo = (nuevo) => { setModo(nuevo); setSel(null); setHistorial([]); };
+
+  // Redibujar la traza cuando cambian los puntos o el modo; en edición también al hacer zoom,
+  // porque los "+" dependen del largo de cada tramo en pantalla.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const edicion = modo !== 'edicion' ? null : {
+      sel,
+      onSeleccionar: setSel,
+      onMover:    (i, ll) => editar(puntos.map((p, k) => k === i ? aPunto(ll) : p), i),
+      onInsertar: (i, ll) => editar([...puntos.slice(0, i), aPunto(ll), ...puntos.slice(i)], i),
+    };
+    const dibujar = () => dibujarLinea(m, puntos, markersRef, polylineRef, edicion);
+    dibujar();
+    if (!edicion) return;
+    m.on('zoomend', dibujar);
+    return () => m.off('zoomend', dibujar);
+  }, [puntos, modo, sel, zona]);
+
+  // Al salir de la pestaña la traza queda en el mapa, pero sin vértices arrastrables.
+  useEffect(() => () => {
+    if (map.current) dibujarLinea(map.current, puntosRef.current, markersRef, polylineRef, null);
+  }, []);
 
   // Activar/desactivar modo dibujo
   useEffect(() => {
@@ -3732,24 +3810,7 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
     const onClick = (e) => {
       const { lat, lng: lon } = e.latlng;
       const { E, N } = latLonToUtm(lat, lon, zona);
-      const n = markersRef.current.length + 1;
-      const marker = L.marker([lat, lon], {
-        icon: L.divIcon({
-          html: `<div style="background:#7c3aed;color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;border:2px solid #fff">${n}</div>`,
-          iconSize: [22, 22], iconAnchor: [11, 11]
-        })
-      }).bindTooltip(`E:${E} N:${N}`).addTo(m);
-      markersRef.current.push(marker);
-      setPuntos(prev => {
-        const next = [...prev, { lat, lon, E, N }];
-        if (polylineRef.current) m.removeLayer(polylineRef.current);
-        if (next.length >= 2) {
-          polylineRef.current = L.polyline(next.map(p => [p.lat, p.lon]), {
-            color: '#7c3aed', weight: 2, dashArray: '6 4'
-          }).addTo(m);
-        }
-        return next;
-      });
+      setPuntos(prev => [...prev, { lat, lon, E, N }]);
     };
     m.on('click', onClick);
     return () => { m.off('click', onClick); m.getContainer().style.cursor = ''; };
@@ -3764,27 +3825,27 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
   }, [zona]);
 
   const limpiar = () => {
-    const m = map.current;
-    markersRef.current.forEach(mk => m.removeLayer(mk));
-    markersRef.current = [];
-    if (polylineRef.current) { m.removeLayer(polylineRef.current); polylineRef.current = null; }
+    if (modo === 'edicion') setModo('idle');
+    setSel(null);
+    setHistorial([]);
     setPuntos([]);
-    setResultado(null);
     setError('');
   };
 
+  // En edición deshace el último cambio; fuera de ella quita el último punto.
   const deshacer = () => {
-    const m = map.current;
-    const last = markersRef.current.pop();
-    if (last) m.removeLayer(last);
-    setPuntos(prev => {
-      const next = prev.slice(0, -1);
-      if (polylineRef.current) m.removeLayer(polylineRef.current);
-      polylineRef.current = next.length >= 2
-        ? L.polyline(next.map(p => [p.lat, p.lon]), { color:'#7c3aed', weight:2, dashArray:'6 4' }).addTo(m)
-        : null;
-      return next;
-    });
+    if (modo !== 'edicion') { setPuntos(prev => prev.slice(0, -1)); return; }
+    if (historial.length === 0) return;
+    // E/N se recalculan por si la zona UTM cambió después de esa edición.
+    setPuntos(historial[historial.length - 1].map(p => ({ ...p, ...latLonToUtm(p.lat, p.lon, zona) })));
+    setHistorial(historial.slice(0, -1));
+    setSel(null);
+  };
+
+  const calcular = () => {
+    // Si la traza se edita mientras se consultan las cotas, ese resultado se descarta.
+    calcularOrientacion(puntos, zona, r => { if (puntosRef.current === puntos) setResultado(r); },
+      setLoading, setError);
   };
 
   return (
@@ -3797,18 +3858,45 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
       </label>
 
       <div style={{display:'flex', gap:6, marginTop:10}}>
-        <button type="button" onClick={() => setModo(modo === 'dibujo' ? 'idle' : 'dibujo')} style={{
+        <button type="button" onClick={() => cambiarModo(modo === 'dibujo' ? 'idle' : 'dibujo')} style={{
           ...LS.btn, flex:1, marginTop:0,
           background: modo === 'dibujo' ? '#7c3aed' : '#6b7280'
         }}>
           {modo === 'dibujo' ? '⏹ Detener dibujo' : '✏ Dibujar línea'}
         </button>
+        {puntos.length >= 2 && (
+          <button type="button" onClick={() => cambiarModo(modo === 'edicion' ? 'idle' : 'edicion')} style={{
+            ...LS.btn, flex:1, marginTop:0,
+            background: modo === 'edicion' ? '#7c3aed' : '#6b7280'
+          }}>
+            {modo === 'edicion' ? '⏹ Terminar edición' : '✥ Editar vértices'}
+          </button>
+        )}
       </div>
 
       {puntos.length > 0 && (
         <div style={{display:'flex', gap:6, marginTop:6}}>
-          <button type="button" onClick={deshacer} style={{...LS.btn, flex:1, marginTop:0, background:'#d97706'}}>↩ Deshacer</button>
+          <button type="button" onClick={deshacer} disabled={modo === 'edicion' && historial.length === 0}
+            style={{...LS.btn, flex:1, marginTop:0, background:'#d97706',
+              opacity: modo === 'edicion' && historial.length === 0 ? 0.5 : 1}}>↩ Deshacer</button>
           <button type="button" onClick={limpiar}  style={{...LS.btn, flex:1, marginTop:0, background:'#dc2626'}}>🗑 Limpiar</button>
+        </div>
+      )}
+
+      {modo === 'edicion' && (
+        <div style={{marginTop:8, padding:8, background:'#faf5ff', border:'1px solid #d8b4fe', borderRadius:6, fontSize:12}}>
+          Arrastra un vértice para moverlo o un <b>+</b> para agregar uno. Toca un vértice para
+          seleccionarlo. Si no ves los +, acerca el mapa.
+          {sel !== null && puntos[sel] && (
+            <div style={{marginTop:6}}>
+              <b>Vértice {sel + 1}</b> · E {puntos[sel].E} · N {puntos[sel].N}
+              <button type="button" disabled={puntos.length <= 2}
+                onClick={() => editar(puntos.filter((_, k) => k !== sel), null)}
+                style={{...LS.btn, marginTop:6, background:'#dc2626', opacity: puntos.length <= 2 ? 0.5 : 1}}>
+                Eliminar vértice {sel + 1}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -3822,7 +3910,8 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
         <div style={LS.sectionTitle}>Importar línea desde KMZ</div>
         <input type="file" accept=".kmz,.kml" onChange={e => {
           if (e.target.files[0]) {
-            importarKMZ(e.target.files[0], zona, map.current, markersRef, polylineRef, setPuntos, setError);
+            importarKMZ(e.target.files[0], zona, map.current,
+              nuevos => { setSel(null); setHistorial([]); setPuntos(nuevos); }, setError);
           }
         }} style={{fontSize:12}}/>
       </div>
@@ -3831,7 +3920,7 @@ function TabLinea({ map, onUsarEnTab1, puntos, setPuntos, markersRef, polylineRe
 
       {puntos.length >= 3 && (
         <button type="button"
-          onClick={() => calcularOrientacion(puntos, zona, setResultado, setLoading, setError)}
+          onClick={calcular}
           disabled={loading}
           style={{...LS.btn, marginTop:12, background:'#0891b2'}}>
           {loading ? 'Calculando…' : 'Calcular orientación'}
