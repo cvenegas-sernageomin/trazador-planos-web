@@ -1,7 +1,7 @@
 // Red primero: una versión publicada se ve de inmediato; la caché solo sirve sin conexión.
 // El origen github.io se comparte con otras PWA: tocar únicamente cachés con este prefijo.
 const PREFIJO = 'trazador-planos-';
-const CACHE = PREFIJO + 'v2';
+const CACHE = PREFIJO + 'v3';
 const ARCHIVOS = ['./', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
